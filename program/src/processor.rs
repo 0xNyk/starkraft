@@ -301,6 +301,9 @@ fn verify_buffered(program_id: &Address, accounts: &mut [AccountView], data: &[u
         buffered_window(st.offset as usize, cfg.buffered_cuts(), proof.len()).ok_or(custom(err::NOT_COMPLETE))?;
     let (_, r) = step::<Sha256Impl>(st, buf, &proof[start..end]).map_err(verify_err)?;
     if end < proof.len() {
+        if r == StepResult::Complete {
+            return Err(verify_err(VerifyError::TrailingData));
+        }
         return Ok(());
     }
     if r != StepResult::Complete || !is_complete(st) {
@@ -319,14 +322,18 @@ fn finalize(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> 
     }
     session_checks(program_id, session)?;
     let mut acc = session.try_borrow_mut()?;
-    let (h, st, _) = split(&mut acc).ok_or(custom(err::BAD_SESSION))?;
+    let r = regions(&mut acc).ok_or(custom(err::BAD_SESSION))?;
+    let (h, st) = (r.header, r.state);
     if h.magic != SESSION_MAGIC || h.status != STATUS_VERIFYING {
         return Err(custom(err::WRONG_STATUS));
     }
     if Clock::get()?.slot > h.expiration_slot {
         return Err(custom(err::EXPIRED));
     }
-    if !is_complete(st) {
+    if !r.proof.is_empty() {
+        return Err(custom(err::WRONG_MODE));
+    }
+    if h.chain != [0; 32] || !is_complete(st) {
         return Err(custom(err::NOT_COMPLETE));
     }
     h.receipt = receipt_hash::<Sha256Impl>(st.config_id as u16, &st.digest, &st.context);
